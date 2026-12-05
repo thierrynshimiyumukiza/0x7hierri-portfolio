@@ -24,7 +24,7 @@ function revalidateBlog(slugs: (string | null | undefined)[] = []) {
   slugs.filter(Boolean).forEach((slug) => revalidatePath(`/blog/${slug as string}`));
 }
 
-export async function createBlogPost(data: Inserts<"blog_posts">) {
+export async function createBlogPost(data: Inserts<"blog_posts">): Promise<{ id: string; slug: string }> {
   await requireAdmin();
   const supabase = createAdminClient();
   const baseSlug = normalizeSlugValue(data.slug || data.title, "post");
@@ -47,12 +47,18 @@ export async function createBlogPost(data: Inserts<"blog_posts">) {
 
   for (let attempt = 0; attempt < 30; attempt += 1) {
     const slug = withSlugSuffix(baseSlug, attempt);
-    const { error } = await supabase.from("blog_posts").insert({ ...payload, slug });
+    const { data: inserted, error } = await supabase
+      .from("blog_posts")
+      .insert({ ...payload, slug })
+      .select("id")
+      .single();
 
-    if (!error) {
+    if (!error && inserted) {
       revalidateBlog([slug]);
-      return;
+      return { id: (inserted as { id: string }).id, slug };
     }
+
+    if (!error) throw new Error("The post was not saved. Please try again.");
 
     if (error.code !== "23505") {
       throw new Error(error.message);
@@ -64,7 +70,7 @@ export async function createBlogPost(data: Inserts<"blog_posts">) {
   throw new Error(lastError?.message ?? "Could not generate a unique blog slug.");
 }
 
-export async function updateBlogPost(id: string, data: Updates<"blog_posts">) {
+export async function updateBlogPost(id: string, data: Updates<"blog_posts">): Promise<{ slug: string }> {
   await requireAdmin();
   const supabase = createAdminClient();
   const { data: currentPost, error: currentPostError } = await supabase
@@ -74,6 +80,7 @@ export async function updateBlogPost(id: string, data: Updates<"blog_posts">) {
     .maybeSingle();
 
   if (currentPostError) throw new Error(currentPostError.message);
+  if (!currentPost) throw new Error("This post no longer exists. It may have been deleted in another tab.");
 
   const requestedSlug =
     data.slug !== undefined
@@ -102,7 +109,7 @@ export async function updateBlogPost(id: string, data: Updates<"blog_posts">) {
 
       if (!error) {
         revalidateBlog([currentPost?.slug, slug]);
-        return;
+        return { slug };
       }
 
       if (error.code !== "23505") throw new Error(error.message);
@@ -115,6 +122,42 @@ export async function updateBlogPost(id: string, data: Updates<"blog_posts">) {
   if (error) throw new Error(error.message);
 
   revalidateBlog([currentPost?.slug, payload.slug]);
+  return { slug: payload.slug ?? currentPost.slug };
+}
+
+export type SaveBlogPostResult =
+  | { ok: true; id: string; slug: string; status: EntryStatus; savedAt: string }
+  | { ok: false; error: string; unauthorized?: boolean };
+
+/**
+ * Called directly from the editor. Unlike a form action it never throws or
+ * redirects: the editor needs to know whether the save landed, so it can keep
+ * the local backup and the typed content on screen when it did not.
+ */
+export async function saveBlogPost(id: string | null, data: Inserts<"blog_posts">): Promise<SaveBlogPostResult> {
+  try {
+    if (!data.title?.trim()) return { ok: false, error: "Add a title before saving." };
+
+    const status = (data.status ?? "draft") as EntryStatus;
+
+    if (id) {
+      const { slug } = await updateBlogPost(id, data);
+      return { ok: true, id, slug, status, savedAt: new Date().toISOString() };
+    }
+
+    const created = await createBlogPost(data);
+    return { ok: true, id: created.id, slug: created.slug, status, savedAt: new Date().toISOString() };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The post could not be saved.";
+    if (message === "Unauthorized") {
+      return {
+        ok: false,
+        unauthorized: true,
+        error: "Your admin session expired. Your writing is kept in this tab: log in again in a new tab, then save.",
+      };
+    }
+    return { ok: false, error: message };
+  }
 }
 
 export async function deleteBlogPost(id: string) {

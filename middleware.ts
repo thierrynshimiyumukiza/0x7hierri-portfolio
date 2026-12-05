@@ -39,6 +39,16 @@ export async function middleware(request: NextRequest) {
   const isAdmin = Boolean(user) && isAdminEmail(user?.email);
   const isLoginRoute = request.nextUrl.pathname === "/admin/login";
 
+  // A server action (e.g. saving a post) must not be answered with a redirect to
+  // the login page: the client would navigate away and drop unsaved work. A 401
+  // lets the editor keep everything on screen and ask the admin to log in again.
+  if (!isAdmin && !isLoginRoute && request.method === "POST" && request.headers.has("next-action")) {
+    return new NextResponse(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
   if (!isAdmin && !isLoginRoute) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/admin/login";

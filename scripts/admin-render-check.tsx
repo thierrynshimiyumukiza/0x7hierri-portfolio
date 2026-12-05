@@ -1,15 +1,14 @@
 import "./react-dom-canary-stub";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+const noop = async () => {};
+
 import BlogEditor from "../components/admin/blog/BlogEditor";
 import BlogPostsManager, { type AdminBlogRow } from "../components/admin/blog/BlogPostsManager";
-
-const noop = async () => {};
 
 const editorHtml = renderToStaticMarkup(
   <BlogEditor
     mode="edit"
-    action={noop}
     knownTags={["kernel", "windows", "re"]}
     siteUrl="https://example.com"
     initial={{
@@ -64,6 +63,8 @@ const checks: [string, boolean][] = [
   ["editor renders the markdown toolbar", editorHtml.includes("editor-toolbar")],
   ["editor renders the media picker", editorHtml.includes("media-field")],
   ["editor shows the permalink", editorHtml.includes("sample-post")],
+  ["published post offers Update instead of Publish", editorHtml.includes(">Update<")],
+  ["published post offers Unpublish", editorHtml.includes("Unpublish")],
   ["list renders both posts", listHtml.includes("First post") && listHtml.includes("Draft post")],
   ["list renders status pills", listHtml.includes("status-pill-published") && listHtml.includes("status-pill-draft")],
   ["list renders row actions", listHtml.includes("cms-row-actions")],

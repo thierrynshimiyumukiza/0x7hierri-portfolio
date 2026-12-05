@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { uploadFile } from "@/lib/upload-client";
 import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Copy, FileText, Film, Link2, Loader2, Search, Trash2, Upload } from "lucide-react";
@@ -100,16 +101,7 @@ export default function MediaLibraryManager({ items, onDelete, onAddUrl, onSaveA
 
     try {
       for (const file of Array.from(files)) {
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("bucket", "media");
-
-        const response = await fetch("/api/admin/upload", { method: "POST", body: formData });
-        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-
-        if (!response.ok) {
-          throw new Error(payload?.error ?? `Could not upload ${file.name}`);
-        }
+        await uploadFile(file, "media");
       }
 
       router.refresh();

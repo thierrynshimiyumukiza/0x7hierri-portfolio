@@ -1,6 +1,13 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   outputFileTracing: true,
+  experimental: {
+    serverActions: {
+      // Long posts are sent whole on every save. The 1 MB default rejected big
+      // articles; Vercel caps function bodies at 4.5 MB, so stay just below it.
+      bodySizeLimit: "4mb",
+    },
+  },
   images: {
     // Thumbnails are pasted into the CMS from anywhere, so an allowlist of hosts
     // turned unknown domains into hard runtime errors instead of a broken image.

@@ -16,7 +16,8 @@ interface MermaidProps {
  */
 function resolveFontFamily() {
   if (typeof document === "undefined") return "system-ui, sans-serif";
-  const value = getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim();
+  // next/font puts the variable on <body>, so read it there, not on <html>.
+  const value = getComputedStyle(document.body ?? document.documentElement).getPropertyValue("--font-sans").trim();
   return value ? `${value}, system-ui, sans-serif` : "system-ui, sans-serif";
 }
 

@@ -1,24 +1,27 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import * as ReactDOM from "react-dom";
 import {
   ArrowLeft,
   Check,
   CircleAlert,
+  CloudOff,
   ExternalLink,
   FileText,
   Image as ImageIcon,
   Loader2,
+  RotateCcw,
   Save,
   Search,
+  Send,
   Settings2,
   Star,
 } from "lucide-react";
 import RichEditor from "@/components/admin/RichEditor";
 import MediaPickerField from "@/components/admin/MediaPickerField";
 import TagField from "@/components/admin/TagField";
+import { saveBlogPost } from "@/actions/blog";
 import { generateSlug } from "@/lib/utils";
 import { countWords } from "@/lib/markdown-outline";
 
@@ -43,13 +46,18 @@ export type BlogEditorValues = {
 
 type BlogEditorProps = {
   mode: "create" | "edit";
-  action: (formData: FormData) => Promise<void>;
   initial: BlogEditorValues;
   knownTags: string[];
   siteUrl: string;
 };
 
 type PanelId = "content" | "media" | "seo" | "settings";
+
+type SaveState =
+  | { kind: "idle" }
+  | { kind: "saving"; auto: boolean }
+  | { kind: "saved"; at: string; status: EntryStatus }
+  | { kind: "error"; message: string };
 
 const PANELS: { id: PanelId; label: string; icon: React.ReactNode }[] = [
   { id: "content", label: "Content", icon: <FileText size={13} aria-hidden="true" /> },
@@ -58,24 +66,8 @@ const PANELS: { id: PanelId; label: string; icon: React.ReactNode }[] = [
   { id: "settings", label: "Settings", icon: <Settings2 size={13} aria-hidden="true" /> },
 ];
 
-/**
- * useFormStatus only exists in the React canary that Next bundles for the App
- * Router. Resolving it defensively keeps the component renderable anywhere else,
- * such as the standalone render checks in scripts/.
- */
-const useFormStatus: () => { pending: boolean } =
-  (ReactDOM as { useFormStatus?: () => { pending: boolean } }).useFormStatus ?? (() => ({ pending: false }));
-
-function SubmitButton({ label }: { label: string }) {
-  const { pending } = useFormStatus();
-
-  return (
-    <button type="submit" className="admin-button admin-button-primary" disabled={pending}>
-      {pending ? <Loader2 size={13} className="editor-spin" aria-hidden="true" /> : <Save size={13} aria-hidden="true" />}
-      {pending ? "Saving…" : label}
-    </button>
-  );
-}
+/** Drafts are pushed to the server after this much quiet time. */
+const SERVER_AUTOSAVE_MS = 20_000;
 
 function meterState(length: number, min: number, max: number): "low" | "good" | "high" {
   if (length < min) return "low";
@@ -83,7 +75,20 @@ function meterState(length: number, min: number, max: number): "low" | "good" | 
   return "good";
 }
 
-export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }: BlogEditorProps) {
+/** datetime-local gives "2026-09-09T10:30" in the admin's own timezone. */
+function toIsoTimestamp(value: string): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+/** The fields that matter for "unsaved changes", in a stable order. */
+function fingerprint(values: BlogEditorValues): string {
+  // id and status are tracked separately; everything else is the content.
+  return JSON.stringify({ ...values, id: undefined, status: undefined });
+}
+
+export default function BlogEditor({ mode, initial, knownTags, siteUrl }: BlogEditorProps) {
   const [title, setTitle] = useState(initial.title);
   const [slug, setSlug] = useState(initial.slug);
   const [slugLocked, setSlugLocked] = useState(Boolean(initial.slug));
@@ -101,11 +106,23 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
 
   const [panel, setPanel] = useState<PanelId>("content");
   const [restorable, setRestorable] = useState<BlogEditorValues | null>(null);
-  const [savedAt, setSavedAt] = useState<string>("");
-  const [queuedSubmit, setQueuedSubmit] = useState(false);
+  const [localSavedAt, setLocalSavedAt] = useState<string>("");
 
-  const formRef = useRef<HTMLFormElement | null>(null);
-  const storageKey = useMemo(() => `cms:blog:${initial.id ?? "new"}`, [initial.id]);
+  // What the server holds right now. A new post has no id until its first save.
+  const [postId, setPostId] = useState<string | null>(initial.id ?? null);
+  const [serverStatus, setServerStatus] = useState<EntryStatus | null>(initial.id ? initial.status : null);
+  const [serverSlug, setServerSlug] = useState(initial.slug);
+  const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
+
+  const titleRef = useRef<HTMLInputElement | null>(null);
+  const savingRef = useRef(false);
+  // The local backup key follows the post: "new" until the first save creates it.
+  const storageKeyRef = useRef(`cms:blog:${initial.id ?? "new"}`);
+  // Compare against the slug the editor would show, or an untouched new post
+  // reads as "changed" because its empty slug displays as "post".
+  const savedFingerprintRef = useRef<string>(
+    fingerprint({ ...initial, slug: initial.slug || generateSlug(initial.title) || "post" }),
+  );
 
   const words = useMemo(() => countWords(content), [content]);
   const readingTime = Math.max(1, Math.ceil(words / 200));
@@ -117,24 +134,23 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
     setSlug(generateSlug(title));
   }, [title, slugLocked]);
 
-  // Restore an unsaved draft left behind by a crash, refresh or closed tab.
+  // Offer a local backup left behind by a crash, refresh, failed save or closed tab.
   useEffect(() => {
     try {
-      const stored = window.localStorage.getItem(storageKey);
+      const stored = window.localStorage.getItem(storageKeyRef.current);
       if (!stored) return;
 
       const parsed = JSON.parse(stored) as BlogEditorValues & { savedAt?: string };
-      const changed = parsed.title !== initial.title || parsed.content !== initial.content;
-      if (changed) setRestorable(parsed);
+      if (fingerprint({ ...initial, ...parsed }) !== savedFingerprintRef.current) setRestorable(parsed);
     } catch {
       // A corrupt entry is not worth surfacing; the editor still works.
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageKey]);
+  }, []);
 
   const snapshot = useMemo<BlogEditorValues>(
     () => ({
-      id: initial.id,
+      id: postId ?? undefined,
       title,
       slug: effectiveSlug,
       excerpt,
@@ -150,48 +166,160 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
       published_at: publishedAt,
     }),
     [
-      initial.id, title, effectiveSlug, excerpt, content, thumbnail, cover, ogImage,
+      postId, title, effectiveSlug, excerpt, content, thumbnail, cover, ogImage,
       metaTitle, metaDescription, tags, status, featured, publishedAt,
     ],
   );
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        window.localStorage.setItem(storageKey, JSON.stringify({ ...snapshot, savedAt: new Date().toISOString() }));
-        setSavedAt(new Date().toLocaleTimeString());
-      } catch {
-        // Storage can be full or blocked; autosave is a convenience, not a requirement.
-      }
-    }, 900);
+  const currentFingerprint = useMemo(() => fingerprint(snapshot), [snapshot]);
+  const dirty = currentFingerprint !== savedFingerprintRef.current || status !== (serverStatus ?? "draft");
 
+  const writeLocalBackup = useCallback((values: BlogEditorValues) => {
+    try {
+      window.localStorage.setItem(storageKeyRef.current, JSON.stringify({ ...values, savedAt: new Date().toISOString() }));
+      setLocalSavedAt(new Date().toLocaleTimeString());
+    } catch {
+      // Storage can be full or blocked; the server save is the real safety net.
+    }
+  }, []);
+
+  // Local backup on every pause in typing. It is only removed once the server
+  // confirms a save, so a failed publish can never take the writing with it.
+  useEffect(() => {
+    if (!dirty) return;
+    const timer = window.setTimeout(() => writeLocalBackup(snapshot), 700);
     return () => window.clearTimeout(timer);
-  }, [snapshot, storageKey]);
+  }, [snapshot, dirty, writeLocalBackup]);
 
+  // Leaving with unsaved work asks first.
   useEffect(() => {
-    if (!queuedSubmit) return;
-    setQueuedSubmit(false);
-    formRef.current?.requestSubmit();
-  }, [queuedSubmit]);
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const save = useCallback(
+    async (nextStatus: EntryStatus, options: { auto?: boolean } = {}) => {
+      if (savingRef.current) return false;
+
+      if (!title.trim()) {
+        if (options.auto) return false;
+        setPanel("content");
+        setSaveState({ kind: "error", message: "Add a title before saving." });
+        window.setTimeout(() => titleRef.current?.focus(), 0);
+        return false;
+      }
+
+      const values: BlogEditorValues = { ...snapshot, status: nextStatus };
+      writeLocalBackup(values);
+
+      savingRef.current = true;
+      setSaveState({ kind: "saving", auto: Boolean(options.auto) });
+
+      try {
+        const result = await saveBlogPost(postId, {
+          title: values.title.trim(),
+          slug: values.slug.trim(),
+          excerpt: values.excerpt.trim(),
+          content: values.content,
+          thumbnail_url: values.thumbnail_url.trim(),
+          cover_image_url: values.cover_image_url.trim(),
+          og_image_url: values.og_image_url.trim(),
+          meta_title: values.meta_title.trim(),
+          meta_description: values.meta_description.trim(),
+          tags: values.tags.map((tag) => tag.trim()).filter(Boolean),
+          status: nextStatus,
+          featured: values.featured,
+          published_at: toIsoTimestamp(values.published_at),
+        });
+
+        if (!result.ok) {
+          setSaveState({ kind: "error", message: result.error });
+          return false;
+        }
+
+        // Only now is it safe to drop the local backup.
+        try {
+          window.localStorage.removeItem(storageKeyRef.current);
+          window.localStorage.removeItem("cms:blog:new");
+        } catch {
+          // Nothing to clean up if storage is unavailable.
+        }
+
+        if (!postId) {
+          setPostId(result.id);
+          storageKeyRef.current = `cms:blog:${result.id}`;
+          // Later saves must update this post, not create another one.
+          window.history.replaceState(null, "", `/admin/blog/${result.id}`);
+        }
+
+        setStatus(nextStatus);
+        setServerStatus(nextStatus);
+        setServerSlug(result.slug);
+        if (result.slug !== values.slug) {
+          setSlug(result.slug);
+          setSlugLocked(true);
+        }
+        savedFingerprintRef.current = fingerprint({ ...values, slug: result.slug });
+        setSaveState({ kind: "saved", at: new Date(result.savedAt).toLocaleTimeString(), status: nextStatus });
+        return true;
+      } catch {
+        // Network failure, an expired session (401 from middleware) or a body
+        // the server refused. The writing stays on screen and in the backup.
+        setSaveState({
+          kind: "error",
+          message:
+            "Could not reach the server, or your session expired. Nothing was lost: your post is still here and backed up in this browser. Check your connection or log in again in a new tab, then retry.",
+        });
+        return false;
+      } finally {
+        savingRef.current = false;
+      }
+    },
+    [postId, snapshot, title, writeLocalBackup],
+  );
+
+  // Drafts also autosave to the server, so a closed laptop does not cost a day
+  // of writing. Published posts are never autosaved: edits go live only on Update.
+  useEffect(() => {
+    if (!dirty || status !== "draft" || (serverStatus !== null && serverStatus !== "draft")) return;
+    if (!title.trim() || saveState.kind === "error") return;
+
+    const timer = window.setTimeout(() => void save("draft", { auto: true }), SERVER_AUTOSAVE_MS);
+    return () => window.clearTimeout(timer);
+  }, [dirty, status, serverStatus, title, save, saveState.kind, currentFingerprint]);
+
+  // Ctrl/Cmd + S saves without changing the status.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void save(status);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [save, status]);
 
   const checks = useMemo(() => {
     const list: { label: string; ok: boolean }[] = [
       { label: "Title", ok: title.trim().length >= 3 },
       { label: "Summary", ok: excerpt.trim().length >= 20 },
-      { label: "Body content", ok: countWords(content) >= 30 },
+      { label: "Body content", ok: words >= 30 },
       { label: "Thumbnail", ok: thumbnail.trim().length > 0 },
       { label: "Meta description", ok: metaDescription.trim().length >= 50 },
     ];
     return list;
-  }, [title, excerpt, content, thumbnail, metaDescription]);
+  }, [title, excerpt, words, thumbnail, metaDescription]);
 
   const failedChecks = checks.filter((check) => !check.ok);
-  const blockedFromPublishing = status === "published" && failedChecks.length > 0;
-
-  function saveAs(next: EntryStatus) {
-    setStatus(next);
-    setQueuedSubmit(true);
-  }
+  const isLive = serverStatus === "published";
+  const blockedFromPublishing = !isLive && failedChecks.length > 0;
+  const saving = saveState.kind === "saving";
 
   function restoreDraft() {
     if (!restorable) return;
@@ -206,7 +334,6 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
     setMetaTitle(restorable.meta_title ?? "");
     setMetaDescription(restorable.meta_description ?? "");
     setTags(restorable.tags ?? []);
-    setStatus(restorable.status ?? "draft");
     setFeatured(Boolean(restorable.featured));
     setPublishedAt(restorable.published_at ?? "");
     setRestorable(null);
@@ -219,15 +346,11 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
 
   return (
     <form
-      ref={formRef}
-      action={action}
       className="cms-editor"
-      onSubmit={() => {
-        try {
-          window.localStorage.removeItem(storageKey);
-        } catch {
-          // Nothing to clean up if storage is unavailable.
-        }
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save(isLive ? "published" : status);
       }}
     >
       <header className="cms-topbar">
@@ -238,19 +361,35 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
           </Link>
 
           <div className="cms-topbar-title">
-            <p>{mode === "create" ? "New post" : "Editing"}</p>
+            <p>{mode === "create" && !postId ? "New post" : "Editing"}</p>
             <strong>{title || "Untitled post"}</strong>
           </div>
         </div>
 
         <div className="cms-topbar-right">
-          <span className={`status-pill status-pill-${status}`}>{status}</span>
+          <span className={`status-pill status-pill-${serverStatus ?? "draft"}`}>
+            {serverStatus ?? "not saved yet"}
+          </span>
 
-          {savedAt ? <span className="cms-autosave">Draft saved {savedAt}</span> : null}
+          <span className="cms-autosave" aria-live="polite">
+            {saving
+              ? saveState.auto
+                ? "Autosaving…"
+                : "Saving…"
+              : saveState.kind === "error"
+                ? "Not saved"
+                : dirty
+                  ? localSavedAt
+                    ? `Unsaved changes · backed up ${localSavedAt}`
+                    : "Unsaved changes"
+                  : saveState.kind === "saved"
+                    ? `Saved ${saveState.at}`
+                    : "All changes saved"}
+          </span>
 
-          {mode === "edit" && initial.status === "published" ? (
+          {isLive ? (
             <a
-              href={`${siteUrl}/blog/${effectiveSlug}`}
+              href={`${siteUrl}/blog/${serverSlug}`}
               target="_blank"
               rel="noreferrer"
               className="admin-button admin-button-ghost"
@@ -260,25 +399,93 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
             </a>
           ) : null}
 
-          <button type="button" className="admin-button admin-button-ghost" onClick={() => saveAs("draft")}>
-            Save draft
-          </button>
+          {isLive ? (
+            <button
+              type="button"
+              className="admin-button admin-button-ghost"
+              disabled={saving}
+              onClick={() => {
+                if (window.confirm("Unpublish this post? It will disappear from the site until you publish it again.")) {
+                  void save("draft");
+                }
+              }}
+            >
+              Unpublish
+            </button>
+          ) : (
+            <button type="button" className="admin-button admin-button-ghost" disabled={saving} onClick={() => void save("draft")}>
+              <Save size={13} aria-hidden="true" />
+              Save draft
+            </button>
+          )}
 
-          <SubmitButton label={status === "published" ? "Publish" : "Save"} />
+          <button
+            type="button"
+            className="admin-button admin-button-primary"
+            disabled={saving}
+            onClick={() => void save("published")}
+            title={isLive ? "Push your edits to the live post" : "Publish this post on the site"}
+          >
+            {saving && !saveState.auto ? (
+              <Loader2 size={13} className="editor-spin" aria-hidden="true" />
+            ) : (
+              <Send size={13} aria-hidden="true" />
+            )}
+            {saving && !saveState.auto ? "Saving…" : isLive ? "Update" : "Publish"}
+          </button>
         </div>
       </header>
+
+      {saveState.kind === "error" ? (
+        <div className="cms-banner cms-banner-error" role="alert">
+          <CloudOff size={14} aria-hidden="true" />
+          <span>{saveState.message}</span>
+          <button type="button" onClick={() => void save(status)}>
+            <RotateCcw size={12} aria-hidden="true" /> Retry
+          </button>
+        </div>
+      ) : null}
+
+      {saveState.kind === "saved" && !dirty ? (
+        <div className="cms-banner cms-banner-success" role="status">
+          <Check size={14} aria-hidden="true" />
+          <span>
+            {saveState.status === "published"
+              ? "Published. The post is live on the site."
+              : saveState.status === "archived"
+                ? "Saved as archived."
+                : "Draft saved to the server."}
+          </span>
+          {saveState.status === "published" ? (
+            <a href={`${siteUrl}/blog/${serverSlug}`} target="_blank" rel="noreferrer">
+              Open post
+            </a>
+          ) : null}
+        </div>
+      ) : null}
 
       {restorable ? (
         <div className="cms-banner">
           <CircleAlert size={14} aria-hidden="true" />
-          <span>An unsaved draft from an earlier session was found.</span>
+          <span>
+            A newer copy of this post was found in this browser
+            {restorable && (restorable as { savedAt?: string }).savedAt
+              ? ` (from ${new Date((restorable as { savedAt?: string }).savedAt as string).toLocaleString()})`
+              : ""}
+            . It was never saved to the server.
+          </span>
           <button type="button" onClick={restoreDraft}>
             Restore it
           </button>
           <button
             type="button"
             onClick={() => {
-              window.localStorage.removeItem(storageKey);
+              if (!window.confirm("Discard the browser copy? This cannot be undone.")) return;
+              try {
+                window.localStorage.removeItem(storageKeyRef.current);
+              } catch {
+                // Ignore.
+              }
               setRestorable(null);
             }}
           >
@@ -291,8 +498,8 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
         <div className="cms-banner cms-banner-warning">
           <CircleAlert size={14} aria-hidden="true" />
           <span>
-            Publishing with gaps: {failedChecks.map((check) => check.label).join(", ")}. You can still save, but the
-            post will look unfinished.
+            Before publishing, consider: {failedChecks.map((check) => check.label).join(", ")}. You can still publish,
+            but the post will look unfinished.
           </span>
         </div>
       ) : null}
@@ -322,7 +529,7 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 name="title"
-                required
+                ref={titleRef}
                 placeholder="A clear, specific headline"
                 className="admin-input admin-input-title"
               />
@@ -472,19 +679,30 @@ export default function BlogEditor({ mode, action, initial, knownTags, siteUrl }
               <span className="admin-label">Publishing</span>
             </div>
 
-            <label className="admin-field">
+            <div className="admin-field">
               <span className="admin-label">Status</span>
-              <select
-                value={status}
-                onChange={(event) => setStatus(event.target.value as EntryStatus)}
-                name="status"
-                className="admin-input"
-              >
-                <option value="draft">Draft</option>
-                <option value="published">Published</option>
-                <option value="archived">Archived</option>
-              </select>
-            </label>
+              <div className="cms-status-row">
+                <span className={`status-pill status-pill-${serverStatus ?? "draft"}`}>
+                  {serverStatus ?? "not saved yet"}
+                </span>
+                {serverStatus === "archived" ? null : (
+                  <button
+                    type="button"
+                    className="admin-button admin-button-ghost"
+                    disabled={saving || !postId}
+                    onClick={() => {
+                      if (window.confirm("Archive this post? It will be hidden from the site.")) void save("archived");
+                    }}
+                  >
+                    Archive
+                  </button>
+                )}
+              </div>
+              <span className="admin-hint">
+                Use <strong>Publish</strong> / <strong>Save draft</strong> at the top. Ctrl+S saves without changing the
+                status. Drafts autosave to the server every 20 seconds while you write.
+              </span>
+            </div>
 
             <label className="admin-field">
               <span className="admin-label">Publish date</span>

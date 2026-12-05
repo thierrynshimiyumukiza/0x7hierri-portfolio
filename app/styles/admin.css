@@ -1769,3 +1769,50 @@
 .media-tile-flags [data-flag="duplicate"] { color: var(--accent-red); background: var(--accent-red-soft); }
 .media-alt-form { margin-top: 8px; }
 .admin-shell .media-alt-form .admin-input { font-size: 13.5px; padding: 6px 10px; min-height: 0; }
+
+/* Save feedback (Dec 2026): a failed save must be impossible to miss. */
+.cms-banner-error {
+  border-color: color-mix(in srgb, var(--accent-red, #ef4444) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-red, #ef4444) 10%, transparent);
+  color: var(--text-primary);
+}
+
+.cms-banner-success {
+  border-color: color-mix(in srgb, var(--accent-green, #22c55e) 40%, transparent);
+  background: color-mix(in srgb, var(--accent-green, #22c55e) 9%, transparent);
+  color: var(--text-primary);
+  animation: cms-banner-in 220ms ease-out;
+}
+
+.cms-banner a {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.cms-banner button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.cms-banner-error span,
+.cms-banner-success span {
+  flex: 1 1 260px;
+}
+
+.cms-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+@keyframes cms-banner-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cms-banner-success { animation: none; }
+}

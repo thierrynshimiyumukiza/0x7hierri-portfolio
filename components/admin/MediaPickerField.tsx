@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { uploadFile } from "@/lib/upload-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ImagePlus, Library, Link2, Loader2, Trash2, Upload } from "lucide-react";
 import { normalizeImageUrl } from "@/lib/images";
@@ -94,18 +95,8 @@ export default function MediaPickerField({
       setError("");
 
       try {
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("bucket", bucket);
-
-        const response = await fetch("/api/admin/upload", { method: "POST", body: formData });
-        const payload = (await response.json().catch(() => null)) as { url?: string; error?: string } | null;
-
-        if (!response.ok || !payload?.url) {
-          throw new Error(payload?.error ?? "Upload failed");
-        }
-
-        setValue(payload.url);
+        const { url } = await uploadFile(file, bucket);
+        setValue(url);
       } catch (uploadError) {
         setError(uploadError instanceof Error ? uploadError.message : "Upload failed");
       } finally {
