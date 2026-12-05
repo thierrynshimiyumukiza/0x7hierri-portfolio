@@ -1,5 +1,6 @@
 "use client";
 
+import { uploadFile } from "@/lib/upload-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -92,18 +93,8 @@ function validateMarkdown(content: string): string[] {
 }
 
 async function uploadToAdmin(file: File, bucket: string): Promise<string> {
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("bucket", bucket || "media");
-
-  const response = await fetch("/api/admin/upload", { method: "POST", body: formData });
-  const payload = (await response.json().catch(() => null)) as { url?: string; error?: string } | null;
-
-  if (!response.ok || !payload?.url) {
-    throw new Error(payload?.error ?? "Upload failed");
-  }
-
-  return payload.url;
+  const { url } = await uploadFile(file, bucket || "media");
+  return url;
 }
 
 export default function RichEditor({

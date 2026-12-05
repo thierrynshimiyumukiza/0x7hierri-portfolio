@@ -27,6 +27,26 @@ function serializeContentForForm(content: string): string {
 
 const tests: TestCase[] = [
   {
+    name: "consecutive tab fences become one tab group",
+    markdown: ["```python tab=\"Python\"", "print(1)", "```", "", "```js tab=\"JavaScript\"", "console.log(1)", "```", "", "```bash", "ls", "```"].join("\n"),
+    check(html) {
+      assert.equal(countMatches(html, /class="code-tabs"/g), 1);
+      assert.equal(countMatches(html, /role="tab"/g), 2);
+      assert.match(html, />Python</);
+      assert.match(html, />JavaScript</);
+      // The untabbed fence after the group stays a normal block.
+      assert.equal(countMatches(html, /class="code-block"/g), 3);
+    },
+  },
+  {
+    name: "a single tab fence stays a plain block",
+    markdown: ["```python tab=\"Python\"", "print(1)", "```"].join("\n"),
+    check(html) {
+      assert.equal(countMatches(html, /class="code-tabs"/g), 0);
+      assert.equal(countMatches(html, /class="code-block"/g), 1);
+    },
+  },
+  {
     name: "headings",
     markdown: "# Heading 1\n\n## Heading 2\n\n### Heading 3",
     check(html) {

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Inter } from "next/font/google";
 import localFont from "next/font/local";
 import Script from "next/script";
 import "./globals.css";
@@ -7,14 +8,17 @@ import "./styles/site.css";
 import "./styles/admin.css";
 import "katex/dist/katex.min.css";
 
-const geistSans = localFont({
-  src: "./fonts/GeistVF.woff",
+// Inter for every piece of interface and reading text. A monospace face stays
+// only where alignment matters: code blocks, inline code, the editor and the
+// terminal card (see the --font-code rules at the end of globals.css).
+const inter = Inter({
+  subsets: ["latin"],
+  display: "swap",
   variable: "--font-sans",
-  weight: "100 900",
 });
-const geistMono = localFont({
+const codeFont = localFont({
   src: "./fonts/GeistMonoVF.woff",
-  variable: "--font-mono",
+  variable: "--font-code",
   weight: "100 900",
 });
 
@@ -37,7 +41,26 @@ const themeInitScript = `
 })();
 `;
 
+/** Absolute base for share images and canonical URLs. */
+function resolveMetadataBase(): URL | undefined {
+  const candidates = [
+    process.env.NEXT_PUBLIC_SITE_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      return new URL(candidate.trim());
+    } catch {
+      // Try the next one.
+    }
+  }
+  return undefined;
+}
+
 export const metadata: Metadata = {
+  metadataBase: resolveMetadataBase(),
   title: process.env.NEXT_PUBLIC_SITE_NAME ?? "0x7hierri",
   description: "Dynamic portfolio powered by Supabase",
   icons: {
@@ -54,7 +77,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
+      <body className={`${inter.variable} ${codeFont.variable} antialiased`}>
         <Script id="theme-init" strategy="beforeInteractive">
           {themeInitScript}
         </Script>

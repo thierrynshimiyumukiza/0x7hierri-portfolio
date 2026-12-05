@@ -5,10 +5,12 @@ import { ArrowUp, Check, Link2, Share2 } from "lucide-react";
 
 type ArticleToolbarProps = {
   title: string;
+  /** Minutes for the whole article; enables the "N min left" readout. */
+  readingTime?: number | null;
 };
 
 /** Reading-progress bar plus share/copy-link actions, shared by blog and study articles. */
-export default function ArticleToolbar({ title }: ArticleToolbarProps) {
+export default function ArticleToolbar({ title, readingTime }: ArticleToolbarProps) {
   const [progress, setProgress] = useState(0);
   const [copied, setCopied] = useState(false);
   const [canShare, setCanShare] = useState(false);
@@ -19,6 +21,15 @@ export default function ArticleToolbar({ title }: ArticleToolbarProps) {
     let frame = 0;
     const update = () => {
       frame = 0;
+      // Progress follows the article body, not the related posts and footer below it.
+      const article = document.querySelector<HTMLElement>(".article-content");
+      if (article) {
+        const rect = article.getBoundingClientRect();
+        const total = rect.height - window.innerHeight * 0.6;
+        const read = -rect.top + window.innerHeight * 0.4;
+        setProgress(total > 0 ? Math.min(100, Math.max(0, (read / total) * 100)) : 0);
+        return;
+      }
       const scrollable = document.documentElement.scrollHeight - window.innerHeight;
       setProgress(scrollable > 0 ? Math.min(100, Math.max(0, (window.scrollY / scrollable) * 100)) : 0);
     };
@@ -64,8 +75,8 @@ export default function ArticleToolbar({ title }: ArticleToolbarProps) {
 
   return (
     <>
-      <div className="reading-progress" role="presentation">
-        <div className="reading-progress-bar" style={{ width: `${progress}%` }} />
+      <div className="reading-progress" role="presentation" data-complete={progress >= 99.5 ? "true" : "false"}>
+        <div className="reading-progress-bar" style={{ transform: `scaleX(${progress / 100})` }} />
       </div>
 
       <div className="article-actions">
@@ -88,7 +99,9 @@ export default function ArticleToolbar({ title }: ArticleToolbarProps) {
           data-visible={progress > 12 ? "true" : "false"}
         >
           <ArrowUp size={13} aria-hidden="true" />
-          Top
+          {readingTime && progress < 99.5
+            ? `${Math.max(1, Math.ceil(readingTime * (1 - progress / 100)))} min left`
+            : "Top"}
         </button>
       </div>
     </>

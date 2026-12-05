@@ -1793,3 +1793,35 @@ html[data-theme="light"] .premium-empty-card {
     font-size: 0.8rem;
   }
 }
+
+/*
+ * Typography (Dec 2026): Inter across the whole application.
+ * --font-mono used to switch labels, nav links and badges to a monospace face;
+ * it now resolves to Inter so every existing rule follows without edits.
+ * Real code keeps a monospace face through --font-code.
+ */
+body {
+  --font-mono: var(--font-sans);
+  font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-feature-settings: "cv11", "ss01", "ss03";
+  text-rendering: optimizeLegibility;
+}
+
+code,
+pre,
+kbd,
+samp,
+.code-block pre,
+.code-block code,
+.code-block-shiki,
+.code-block-shiki *,
+.code-block-plain,
+.cm-editor .cm-content,
+.cm-editor .cm-gutters,
+.mermaid-source,
+.ui-term,
+.ui-term *,
+.font-code {
+  font-family: var(--font-code), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+  font-feature-settings: normal;
+}

@@ -10,6 +10,8 @@ import MarkdownRenderer from "@/components/site/markdown/MarkdownRenderer";
 import TableOfContents from "@/components/site/markdown/TableOfContents";
 import ArticleToolbar from "@/components/site/markdown/ArticleToolbar";
 import Thumbnail from "@/components/site/Thumbnail";
+import ArticleEndcap from "@/components/site/blog/ArticleEndcap";
+import SeriesBox from "@/components/site/blog/SeriesBox";
 import type { Tables } from "@/types/database";
 import { releasedFilter } from "@/lib/publishing";
 
@@ -62,7 +64,10 @@ export async function generateMetadata({ params }: BlogPostPageProps): Promise<M
 
   const title = post.meta_title || post.title;
   const description = post.meta_description || post.excerpt || undefined;
-  const image = normalizeImageUrl(post.og_image_url || post.cover_image_url || post.thumbnail_url);
+  // A hand-picked social image wins; otherwise a card is generated from the
+  // title, tags and reading time (app/api/og/blog/[slug]/route.tsx).
+  const image =
+    normalizeImageUrl(post.og_image_url) || `/api/og/blog/${encodeURIComponent(post.slug)}`;
 
   return {
     title,
@@ -79,13 +84,13 @@ export async function generateMetadata({ params }: BlogPostPageProps): Promise<M
       publishedTime: post.published_at ?? undefined,
       modifiedTime: post.updated_at ?? undefined,
       tags: post.tags ?? undefined,
-      images: image ? [image] : [],
+      images: [{ url: image, width: 1200, height: 630, alt: title }],
     },
     twitter: {
-      card: image ? "summary_large_image" : "summary",
+      card: "summary_large_image",
       title,
       description,
-      images: image ? [image] : undefined,
+      images: [image],
     },
   };
 }
@@ -116,8 +121,20 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
   const newerPost = currentIndex > 0 ? siblings[currentIndex - 1] : null;
   const olderPost = currentIndex >= 0 && currentIndex < siblings.length - 1 ? siblings[currentIndex + 1] : null;
 
-  const postTags = post.tags ?? [];
-  const related = siblings
+  const allTags = post.tags ?? [];
+  // "series:<name>" tags group posts into a numbered series instead of showing as tags.
+  const isSeriesTag = (tag: string) => /^series:/i.test(tag.trim());
+  const postTags = allTags.filter((tag) => !isSeriesTag(tag));
+  const seriesTag = allTags.find(isSeriesTag) ?? null;
+  const seriesName = seriesTag ? seriesTag.replace(/^series:\s*/i, "").replace(/[-_]+/g, " ").trim() : "";
+  const seriesParts = seriesTag
+    ? siblings
+        .filter((row) => (row.tags ?? []).some((tag) => tag.toLowerCase() === seriesTag.toLowerCase()))
+        .sort((a, b) => (a.published_at ?? "").localeCompare(b.published_at ?? ""))
+        .map((row) => ({ id: row.id, slug: row.slug, title: row.title }))
+    : [];
+
+  const relatedByTag = siblings
     .filter((row) => row.id !== post.id)
     .map((row) => ({
       row,
@@ -127,6 +144,12 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
     .sort((a, b) => b.overlap - a.overlap)
     .slice(0, 3)
     .map((entry) => entry.row);
+
+  // Too few tag matches: fill up with the newest other posts.
+  const related = [
+    ...relatedByTag,
+    ...siblings.filter((row) => row.id !== post.id && !relatedByTag.some((item) => item.id === row.id)),
+  ].slice(0, 3);
 
   const content = post.content ?? "";
   const outline = extractOutline(content);
@@ -154,7 +177,7 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
 
   return (
     <div className="article-page">
-      <ArticleToolbar title={post.title} />
+      <ArticleToolbar title={post.title} readingTime={post.reading_time} />
 
       <script
         type="application/ld+json"
@@ -237,6 +260,10 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
           </figure>
         ) : null}
 
+        {seriesName && seriesParts.length > 1 ? (
+          <SeriesBox name={seriesName} parts={seriesParts} currentId={post.id} />
+        ) : null}
+
         <div className="article-body">
           <aside className="article-aside">
             <TableOfContents items={outline} />
@@ -250,6 +277,8 @@ export default async function BlogPostPage({ params }: BlogPostPageProps) {
             )}
           </article>
         </div>
+
+        <ArticleEndcap postId={post.id} title={post.title} />
 
         {newerPost || olderPost ? (
           <nav className="article-pager" aria-label="More posts">

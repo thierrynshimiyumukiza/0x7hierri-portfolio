@@ -1,7 +1,6 @@
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { updateBlogPost } from "@/actions/blog";
-import { blogValuesFromFormData, toDateTimeLocal } from "@/lib/blog-form";
+import { toDateTimeLocal } from "@/lib/blog-form";
 import BlogEditor from "@/components/admin/blog/BlogEditor";
 import type { Tables } from "@/types/database";
 
@@ -28,17 +27,10 @@ export default async function AdminBlogEditPage({ params }: AdminBlogEditPagePro
 
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "";
 
-  async function submit(formData: FormData) {
-    "use server";
-
-    await updateBlogPost(params.id, blogValuesFromFormData(formData));
-    redirect("/admin/blog");
-  }
 
   return (
     <BlogEditor
       mode="edit"
-      action={submit}
       knownTags={knownTags}
       siteUrl={siteUrl}
       initial={{

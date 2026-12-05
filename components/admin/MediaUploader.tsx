@@ -1,5 +1,6 @@
 "use client";
 
+import { uploadFile } from "@/lib/upload-client";
 import { useState } from "react";
 
 type MediaUploaderProps = {
@@ -15,27 +16,14 @@ export default function MediaUploader({ bucket, onUploaded }: MediaUploaderProps
     setUploading(true);
     setError("");
 
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("bucket", bucket || "media");
-
-    const response = await fetch("/api/admin/upload", {
-      method: "POST",
-      body: formData,
-    });
-
-    const payload = (await response.json().catch(() => null)) as
-      | { url?: string; error?: string }
-      | null;
-
-    if (!response.ok || !payload?.url) {
-      setError(payload?.error ?? "Upload failed");
+    try {
+      const { url } = await uploadFile(file, bucket || "media");
+      onUploaded(url);
+    } catch (uploadError) {
+      setError(uploadError instanceof Error ? uploadError.message : "Upload failed");
+    } finally {
       setUploading(false);
-      return;
     }
-
-    onUploaded(payload.url);
-    setUploading(false);
   }
 
   return (

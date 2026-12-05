@@ -21,6 +21,7 @@ import TableWrapper from "@/components/site/markdown/TableWrapper";
 import CodeBlock from "@/components/site/markdown/CodeBlock";
 import Mermaid from "@/components/site/markdown/Mermaid";
 import Callout from "@/components/site/markdown/Callout";
+import CodeTabs from "@/components/site/markdown/CodeTabs";
 import { isMermaidLanguage } from "@/lib/code-languages";
 import { headingSlug } from "@/lib/markdown-outline";
 
@@ -51,6 +52,60 @@ function remarkCodeMeta() {
         },
       };
     });
+  };
+}
+
+const TAB_META = /(?:^|\s)tab\s*=\s*(?:"([^"]+)"|'([^']+)'|(\S+))/i;
+const TAB_SEPARATOR = "\u001f";
+
+function tabLabel(meta?: string | null): string | null {
+  if (!meta) return null;
+  const match = TAB_META.exec(meta);
+  return match ? (match[1] ?? match[2] ?? match[3] ?? "").trim() || null : null;
+}
+
+/**
+ * Consecutive fences that each carry tab="Label" become one tabbed group, so a
+ * post can show the same example in several languages without a wall of code.
+ */
+function remarkCodeTabs() {
+  type Parent = { children: Array<{ type: string; meta?: string | null; data?: unknown; children?: unknown[] }> };
+
+  return (tree: MdastRoot) => {
+    const walk = (parent: Parent) => {
+      const next: Parent["children"] = [];
+      let run: Parent["children"] = [];
+
+      const flush = () => {
+        if (run.length >= 2) {
+          next.push({
+            type: "codeTabs",
+            data: {
+              hName: "div",
+              hProperties: { "data-code-tabs": run.map((node) => tabLabel(node.meta)).join(TAB_SEPARATOR) },
+            },
+            children: run,
+          });
+        } else {
+          next.push(...run);
+        }
+        run = [];
+      };
+
+      for (const child of parent.children) {
+        if (child.type === "code" && tabLabel(child.meta)) {
+          run.push(child);
+          continue;
+        }
+        flush();
+        if (Array.isArray(child.children)) walk(child as Parent);
+        next.push(child);
+      }
+      flush();
+      parent.children = next;
+    };
+
+    walk(tree as unknown as Parent);
   };
 }
 
@@ -109,6 +164,7 @@ const sanitizeSchema: Schema = {
       ["className", /^(math( display)?|markdown-alert(-(?:note|tip|important|warning|caution))?)$/],
       "math",
       "dir",
+      "dataCodeTabs",
     ],
     section: ["data*", ["className", /^footnotes$/]],
     li: [...(defaultSchema.attributes?.li ?? []), "data*"],
@@ -233,6 +289,11 @@ const components: Components = {
     );
   },
   div(props) {
+    const tabs = (props.node as HastNode | undefined)?.properties?.dataCodeTabs;
+    if (typeof tabs === "string" && tabs) {
+      return <CodeTabs labels={tabs.split(TAB_SEPARATOR)}>{props.children}</CodeTabs>;
+    }
+
     const className = typeof props.className === "string" ? props.className : "";
     const match = /markdown-alert-(note|tip|important|warning|caution)/.exec(className);
 
@@ -303,6 +364,7 @@ export default function MarkdownRenderer({ content, compact = false }: MarkdownR
           remarkFrontmatter,
           remarkUnwrapImages,
           remarkCodeMeta,
+          remarkCodeTabs,
         ]}
         /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
         rehypePlugins={rehypePlugins as any}

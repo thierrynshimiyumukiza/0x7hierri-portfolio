@@ -89,6 +89,8 @@ export default function CodeBlock({ language, value, meta = "" }: CodeBlockProps
   const [wrapped, setWrapped] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const regionRef = useRef<HTMLDivElement | null>(null);
+  const figureRef = useRef<HTMLElement | null>(null);
+  const [typing, setTyping] = useState<"idle" | "play" | "done">("idle");
 
   const resolved = useMemo(() => resolveCodeLanguage(language), [language]);
   const lines = useMemo(() => value.split("\n"), [value]);
@@ -112,6 +114,34 @@ export default function CodeBlock({ language, value, meta = "" }: CodeBlockProps
       cancelled = true;
     };
   }, [value, resolved.id, options.highlightedLines, isDiff]);
+
+  // Terminal blocks "type" their lines in once, the first time they scroll into
+  // view. Skipped entirely for readers who prefer reduced motion.
+  useEffect(() => {
+    if (!isTerminal || !html || typing !== "idle") return;
+    const figure = figureRef.current;
+    if (!figure) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setTyping("done");
+      return;
+    }
+
+    // Per-line delays live in reading.css (nth-child), because the highlighted
+    // markup can be re-applied after this effect and would drop inline styles.
+    const lineCount = figure.querySelectorAll(".code-block-shiki .line").length;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        setTyping("play");
+        window.setTimeout(() => setTyping("done"), Math.min(lineCount, 30) * 110 + 600);
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(figure);
+    return () => observer.disconnect();
+  }, [isTerminal, html, typing]);
 
   useEffect(() => {
     if (!copied) return;
@@ -150,7 +180,9 @@ export default function CodeBlock({ language, value, meta = "" }: CodeBlockProps
 
   return (
     <figure
+      ref={figureRef}
       className="code-block"
+      data-typing={isTerminal ? typing : undefined}
       data-collapsed={isLong && !expanded ? "true" : "false"}
       data-kind={isTerminal ? "terminal" : isDiff ? "diff" : "code"}
       data-line-numbers={showLineNumbers ? "true" : "false"}
@@ -195,9 +227,13 @@ export default function CodeBlock({ language, value, meta = "" }: CodeBlockProps
           <button
             type="button"
             onClick={() => void copyToClipboard()}
-            className="code-block-button"
+            className="code-block-button code-block-copy"
+            data-copied={copied ? "true" : "false"}
             title={copied ? "Copied" : "Copy code"}
           >
+            <span className="code-block-copied-label" aria-hidden="true">
+              Copied!
+            </span>
             {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
             <span className="sr-only">{copied ? "Code copied" : "Copy code"}</span>
           </button>

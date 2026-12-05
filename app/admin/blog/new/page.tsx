@@ -1,7 +1,4 @@
-import { redirect } from "next/navigation";
-import { createBlogPost } from "@/actions/blog";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { blogValuesFromFormData } from "@/lib/blog-form";
 import BlogEditor from "@/components/admin/blog/BlogEditor";
 
 export const dynamic = "force-dynamic";
@@ -17,17 +14,10 @@ export default async function AdminBlogNewPage() {
   const knownTags = await loadKnownTags();
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "";
 
-  async function submit(formData: FormData) {
-    "use server";
-
-    await createBlogPost(blogValuesFromFormData(formData));
-    redirect("/admin/blog");
-  }
 
   return (
     <BlogEditor
       mode="create"
-      action={submit}
       knownTags={knownTags}
       siteUrl={siteUrl}
       initial={{
